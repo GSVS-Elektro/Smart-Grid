@@ -31,6 +31,7 @@ select.sel,button.sel,input.sel{border-style:solid!important;outline-style:solid
 <label>rONT <select id="ront"><option value="-2">−5 %</option><option value="-1">−2,5 %</option><option value="0" selected>0 %</option><option value="1">+2,5 %</option><option value="2">+5 %</option></select></label>
 <label><input type="checkbox" id="netz"> Netzverstärkung</label>
 <label>Störung <select id="fault"><option value="0">keine</option><option value="b">Kommunikation Strang B</option><option value="a">Kommunikation überall</option></select></label>
+<button id="pow" style="font-weight:600">⏻ Trafo: AUS</button>
 <button id="reset" style="margin-left:auto">⟲ Grundposition</button>
 </div>
 <div style="overflow-x:auto"><svg id="sc" viewBox="0 -10 900 475" style="min-width:680px" aria-label="Ortsnetz mit Trafo, zwei Strängen und sechs Gebäuden"></svg></div>
@@ -70,7 +71,7 @@ select.sel,button.sel,input.sel{border-style:solid!important;outline-style:solid
 const NAME={pv:'PV-Anlage',sp:'Batteriespeicher',wb:'Wallbox',wp:'Wärmepumpe'},SHORT={pv:'PV',sp:'Sp',wb:'WB',wp:'WP'};
 const SC=[['1 Sonniger Mittag',12,1000,20,['pv']],['2 Winterabend',18,0,-10,['wb','wp']],['3 Günstiger Nachtstrom',2,0,0,['sp','wb','wp']],['4 Freies Experimentieren',17,300,5,null]];
 const MIX=[['pv','sp'],['wb'],['wp'],['pv','wp'],[],['pv','wb','sp']];
-let S,H,sel=0,scn=0,T=null,timer=null;
+let S,H,sel=0,scn=0,T=null,timer=null,live=false;
 function stop(){clearInterval(timer);timer=null;$('play').textContent='▶ Tag abspielen'}
 const cut=n=>$('fault').value=='a'||($('fault').value=='b'&&n>2);
 const Esun=h=>h>6&&h<20?+$('sky').value*Math.sin(Math.PI*(h-6)/14):0;
@@ -101,10 +102,10 @@ s+=box(10,20,170,'Netzbetreiber','über Messstellenbetreiber')+box(10,160,90,'Or
 if(off)s+=txt(240,95,'✖ Verbindung gestört','m h');
 s+=power('M560 290H600')+txt(610,294,'Energiefluss','')+data('M720 290H760')+txt(770,294,'Datenfluss','');
 $('bld').innerHTML=s;$('bt').textContent='Gebäudeansicht: Gebäude '+(sel+1);
-$('way').textContent=off?'Kommunikation ausgefallen: Der Steuerbefehl kommt nicht an. Modellannahme: Die Geräte laufen ungedimmt weiter.':dim=='0'?'Kein Steuerbefehl. Das Smart-Meter-Gateway übermittelt Messdaten.':'Weg des Steuerbefehls: Netzbetreiber → Messstellenbetreiber → Smart-Meter-Gateway → Steuerbox → '+(ems?'Energiemanagementsystem → steuerbare Verbraucher.':'direkt zu jedem steuerbaren Verbraucher.')+' Der Haushaltsstrom bleibt unberührt.'}
+$('way').textContent=!live?'Netz ausgeschaltet: Es fließt keine Energie, es wird kein Steuerbefehl ausgeführt.':off?'Kommunikation ausgefallen: Der Steuerbefehl kommt nicht an. Modellannahme: Die Geräte laufen ungedimmt weiter.':dim=='0'?'Kein Steuerbefehl. Das Smart-Meter-Gateway übermittelt Messdaten.':'Weg des Steuerbefehls: Netzbetreiber → Messstellenbetreiber → Smart-Meter-Gateway → Steuerbox → '+(ems?'Energiemanagementsystem → steuerbare Verbraucher.':'direkt zu jedem steuerbaren Verbraucher.')+' Der Haushaltsstrom bleibt unberührt.'}
 function load(n){scn=n;stop();T=null;$('fault').value='0';$('lade').value='s';$('sky').value='1000';const s=SC[n];S={h:s[1],E:s[2],T:s[3]};H=[...Array(6)].map((_,i)=>new Set(s[4]||MIX[i]));
 for(const k in S)$(k).value=S[k];$('dim').value=0;$('ront').value=0;$('bat').checked=$('netz').checked=false;draw()}
-function house(set,dim,o={}){const h=o.h??S.h,E=o.E??S.E,base=h<6||h>=22?.3:h<10?1:h<16?.5:2,help=$('bat').checked,sp=set.has('sp')||help;
+function house(set,dim,o={}){if(!live)return{base:0,pv:0,wb:0,wp:0,ch:0,dis:0,p:0};const h=o.h??S.h,E=o.E??S.E,base=h<6||h>=22?.3:h<10?1:h<16?.5:2,help=$('bat').checked,sp=set.has('sp')||help;
 let pv=set.has('pv')&&h>=6&&h<20?15*E/1000*.85:0,wb=set.has('wb')&&(o.wbOn??true)?11:0,wp=set.has('wp')?Math.min(9,Math.max(0,.2*(15-S.T))):0,ch=0,dis=0;
 if(sp){if(h<6&&!help)ch=Math.min(5,o.chMax??5);else{const net=base+wb+wp-pv;net>0?dis=Math.min(5,net,o.disMax??5):ch=Math.min(5,-net,o.chMax??5)}}
 const fromGrid=h<6&&!help;
@@ -112,28 +113,29 @@ if(dim=='d'){wb=Math.min(wb,4.2);wp=Math.min(wp,4.2);if(fromGrid)ch=Math.min(ch,
 if(dim=='e'){const n=set.has('wb')+set.has('wp')+sp;if(n){const lim=4.2+(n-1)*[0,0,.8,.75][n]*4.2+Math.max(0,pv-base)+dis;
 let over=wb+wp+(fromGrid?ch:0)-lim,c;if(over>0){c=Math.min(over,wb);wb-=c;over-=c;if(fromGrid){c=Math.min(over,ch);ch-=c;over-=c}wp-=Math.max(0,over)}}}
 return{base,pv,wb,wp,ch,dis,p:base+wb+wp+ch-dis-pv}}
-function calc(dim,hs){const v=$('netz').checked,sn=v?160:100,r=(v?.206:.641)*.12,iz=v?275:144,u0=400*(1+.025*$('ront').value),h=hs||H.map((s,n)=>house(s,cut(n)?'0':dim));
+function calc(dim,hs){const v=$('netz').checked,sn=v?160:100,r=(v?.206:.641)*.12,iz=v?275:144,u0=live?400*(1+.025*$('ront').value):0,h=hs||H.map((s,n)=>house(s,cut(n)?'0':dim));
 const str=[0,1].map(k=>{const p=h.slice(3*k,3*k+3).map(x=>x.p),flow=p.map((_,i)=>p.slice(i).reduce((a,b)=>a+b,0));let u=u0;const un=flow.map(q=>u-=r*q*1000/400);
 const q=Math.max(...flow.map(Math.abs));return{flow,un,end:u,i:q*1000/(Math.sqrt(3)*400*.95)}});
 const P=str[0].flow[0]+str[1].flow[0],kva=Math.abs(P)/.95;return{h,str,P,kva,tr:kva/sn*100,sn,iz}}
-const lv=(v,a,b)=>v<=a+1e-6?0:v<=b+1e-6?1:2,SY=['✔ in Ordnung','▲ Warnung','✖ kritisch'],CO=['#2e8b4f','#d98e00','#c3352b'];
-const levels=R=>[lv(R.tr,80,100),...R.str.map(s=>lv(s.i/R.iz*100,80,100)),...R.str.map(s=>lv(Math.abs(s.end-400)/4,3,5))];
+const lv=(v,a,b)=>v<=a+1e-6?0:v<=b+1e-6?1:2,SY=['✔ in Ordnung','▲ Warnung','✖ kritisch','○ AUS'],CO=['#2e8b4f','#d98e00','#c3352b','#777'];
+const levels=R=>!live?[3,3,3,3,3]:[lv(R.tr,80,100),...R.str.map(s=>lv(s.i/R.iz*100,80,100)),...R.str.map(s=>lv(Math.abs(s.end-400)/4,3,5))];
 const txt=(x,y,t,c='m')=>`<text x="${x}" y="${y}" class="${c}">${t}</text>`;
 function line(x1,y1,x2,y2,p){const a=Math.abs(p),w=2+Math.min(a,70)/8,mx=(x1+x2)/2,my=(y1+y2)/2,fwd=p>=0,hor=y1==y2;
-return`<path d="M${x1} ${y1}L${x2} ${y2}" stroke="var(--l)" stroke-width="${w}" fill="none"/>`+(a<.05?'':`<path class="fl${fwd?'':' rv'}" d="M${x1} ${y1}L${x2} ${y2}" stroke="${fwd?'var(--i)':'var(--sun)'}" stroke-width="${w}"/>`+txt(mx,my+5,hor?(fwd?'▶':'◀'):(fwd?'▼':'▲'),'m h'))}
-function du(t,y){const d=t.end-400*(1+.025*$('ront').value);return txt(140,y,Math.abs(d)<.05?'ΔU = 0 V':`${d>0?'Spannungsanhebung ↑':'Spannungsfall ↓'} ΔU = ${f(Math.abs(d))} V bis Strangende`,'v')}
+return`<path d="M${x1} ${y1}L${x2} ${y2}" stroke="var(--l)" stroke-width="${w}" fill="none"/>`+(a<.05?'':`<path class="fl${fwd?'':' rv'}" d="M${x1} ${y1}L${x2} ${y2}" stroke="${fwd?'var(--i)':'var(--sun)'}" stroke-width="${w}"/>`+txt(mx,my+5,hor?((x2>x1)==fwd?'▶':'◀'):((y2>y1)==fwd?'▼':'▲'),'m h'))}
+function du(t,y){if(!live)return'';const d=t.end-400*(1+.025*$('ront').value);return txt(140,y,Math.abs(d)<.05?'ΔU = 0 V':`${d>0?'Spannungsanhebung ↑':'Spannungsfall ↓'} ΔU = ${f(Math.abs(d))} V bis Strangende`,'v')}
 function draw(){const dim=$('dim').value,day=T!=null?sim():null,R=day?day[T].R:calc(dim);let s='';
 const L=levels(R);
-s+=`<rect x="60" y="170" width="120" height="112" rx="4" fill="none" stroke="${CO[L[0]]}" stroke-width="4"/>`+txt(120,192,'Ortsnetztrafo','m v')+txt(120,212,f(R.kva)+' kVA')+txt(120,230,f(R.tr,0)+' % von '+R.sn)+txt(120,250,SY[L[0]])+txt(120,272,'Schiene '+f(400*(1+.025*$('ront').value))+' V','m v')+line(5,215,60,215,R.P)+txt(5,190,'MS-Netz','');
+s+=`<rect x="60" y="170" width="120" height="112" rx="4" fill="none" stroke="${CO[L[0]]}" stroke-width="4"/>`+txt(120,192,'Ortsnetztrafo','m v')+txt(120,212,f(R.kva)+' kVA')+txt(120,230,f(R.tr,0)+' % von '+R.sn)+txt(120,250,SY[L[0]])+txt(120,272,'Schiene '+f(live?400*(1+.025*$('ront').value):0)+' V','m v')+line(5,215,60,215,R.P)+txt(5,190,'MS-Netz','');
 R.str.forEach((t,k)=>{const y=k?400:60;s+=line(120,k?282:170,120,y,t.flow[0])+txt(140,y+(k?30:-22),`Strang ${'AB'[k]}: ${f(Math.abs(t.flow[0]))} kW ${t.flow[0]<0?'Rückspeisung':'Bezug'}`,'')+du(t,y+(k?48:-40));
 t.flow.forEach((q,i)=>{const x=330+i*230,n=3*k+i,d=R.h[n];s+=line(i?x-230:120,y,x,y,q)+line(x,y,x,y+(k?-30:30),d.p);
 const by=k?y-140:y+30,u=Math.abs(t.un[i]-400)/4;
-s+=`<g class="k" data-n="${n}" tabindex="0" role="button" aria-label="Gebäude ${n+1}"><rect class="x${n==sel?' sel':''}" x="${x-75}" y="${by}" width="150" height="110" rx="4" fill="var(--s)"/>`+txt(x,by+20,'⌂ Gebäude '+(n+1),'m v')+txt(x,by+42,[...H[n]].map(e=>SHORT[e]).join(' · ')||'nur Haushalt')+txt(x,by+64,f(Math.abs(d.p))+' kW '+(d.p<0?'Einspeisung':'Bezug'))+txt(x,by+86,f(t.un[i])+' V')+txt(x,by+103,SY[lv(u,3,5)])+'</g>'})});
+s+=`<g class="k" data-n="${n}" tabindex="0" role="button" aria-label="Gebäude ${n+1}"><rect class="x${n==sel?' sel':''}" x="${x-75}" y="${by}" width="150" height="110" rx="4" fill="var(--s)"/>`+txt(x,by+20,'⌂ Gebäude '+(n+1),'m v')+txt(x,by+42,[...H[n]].map(e=>SHORT[e]).join(' · ')||'nur Haushalt')+txt(x,by+64,f(Math.abs(d.p))+' kW '+(d.p<0?'Einspeisung':'Bezug'))+txt(x,by+86,f(t.un[i])+' V')+txt(x,by+103,SY[live?lv(u,3,5):3])+'</g>'})});
 $('sc').innerHTML=s;
 const row=(n,v,l)=>`<tr><th>${n}</th><td>${v}</td><td style="color:${CO[l]}">${SY[l]}</td></tr>`;
-$('amp').innerHTML=row('Trafo',f(R.kva)+' kVA · '+f(R.tr,0)+' %',L[0])+R.str.map((t,k)=>row('Leitung '+'AB'[k],f(t.i)+' A · '+f(t.i/R.iz*100,0)+' %',L[1+k])+row('U Ende '+'AB'[k],f(t.end)+' V / '+f(t.end/Math.sqrt(3))+' V<br>'+(t.end>=400?'+':'')+f((t.end-400)/4)+' %',L[3+k])).join('');
+$('amp').innerHTML=row('Trafo',f(R.kva)+' kVA · '+f(R.tr,0)+' %',L[0])+R.str.map((t,k)=>row('Leitung '+'AB'[k],f(t.i)+' A · '+f(t.i/R.iz*100,0)+' %',L[1+k])+row('U Ende '+'AB'[k],f(t.end)+' V / '+f(t.end/Math.sqrt(3))+' V<br>'+(t.end>=400?'+':'')+f(live?(t.end-400)/4:0)+' %',L[3+k])).join('');
 const need=Math.max(...levels(calc('0')))>0;house_view(R,dim);chart(day||sim());
-$('hint').textContent=dim=='0'?(need?'Netz belastet: Gegenmaßnahme prüfen.':'Netz nicht gefährdet.'):day?(day[T].on?'Dimmbefehl in dieser Stunde aktiv.':'In dieser Stunde kein Dimmbefehl nötig.'):need?'Dimmbefehl aktiv.':'Hinweis: Ohne Gefährdung dürfte der Netzbetreiber nicht dimmen.';
+$('pow').textContent='⏻ Trafo: '+(live?'EIN':'AUS');$('pow').classList.toggle('on',live);$('pow').setAttribute('aria-pressed',live);$('play').disabled=$('th').disabled=!live;
+$('hint').textContent=!live?'Netz ausgeschaltet: Gebäude ausstatten, dann den Trafo einschalten.':dim=='0'?(need?'Netz belastet: Gegenmaßnahme prüfen.':'Netz nicht gefährdet.'):day?(day[T].on?'Dimmbefehl in dieser Stunde aktiv.':'In dieser Stunde kein Dimmbefehl nötig.'):need?'Dimmbefehl aktiv.':'Hinweis: Ohne Gefährdung dürfte der Netzbetreiber nicht dimmen.';
 const d=R.h[sel];$('ht').textContent='Gebäude '+(sel+1);
 $('eq').innerHTML=Object.keys(NAME).map(k=>`<label><input type="checkbox" data-k="${k}" ${H[sel].has(k)?'checked':''}> ${NAME[k]}</label>`).join('');
 $('hv').innerHTML=[['Haushalt',d.base],['Wärmepumpe',d.wp],['Wallbox',d.wb],['Speicher lädt',d.ch],['Speicher entlädt',-d.dis],['PV-Erzeugung',-d.pv],['Netzanschluss',d.p]].map(a=>`<tr><th>${a[0]}</th><td>${f(a[1],2)} kW</td></tr>`).join('');
@@ -148,5 +150,6 @@ $('th').oninput=e=>{stop();T=+e.target.value;draw()};
 const pick=e=>{const g=e.target.closest('[data-n]');if(g){sel=+g.dataset.n;draw()}};
 $('sc').onclick=pick;$('sc').onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();pick(e);$('sc').querySelector(`[data-n="${sel}"]`).focus()}};
 $('eq').onchange=e=>{const k=e.target.dataset.k;e.target.checked?H[sel].add(k):H[sel].delete(k);draw()};
-$('reset').onclick=()=>{sel=0;load(0)};load(0);
+$('pow').onclick=()=>{live=!live;stop();T=null;draw()};
+$('reset').onclick=()=>{live=false;sel=0;load(0)};load(0);
 </script></body></html>
